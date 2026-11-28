@@ -105,4 +105,17 @@ def camera_by_id(camera_id):
     return None
 
 
-__all__ = ["CAMERAS", "CAMERA_CONFIG_PATH", "camera_by_id", "enabled_cameras", "load_cameras"]
+def is_face_verification_camera_enabled(camera_id):
+    """Face verification is enabled for every currently enabled camera."""
+    camera = camera_by_id(camera_id)
+    return bool(camera and camera.get("enabled", False))
+
+
+__all__ = [
+    "CAMERAS",
+    "CAMERA_CONFIG_PATH",
+    "camera_by_id",
+    "enabled_cameras",
+    "is_face_verification_camera_enabled",
+    "load_cameras",
+]

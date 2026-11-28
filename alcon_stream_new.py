@@ -46,7 +46,11 @@ from insightface.app import FaceAnalysis
 from detection_database import DetectionDatabase
 from detection_events import DetectionEventManager
 from camera.manager import CameraManager, LatestFrameStore
-from config.cameras import CAMERAS, enabled_cameras
+from config.cameras import (
+    CAMERAS,
+    enabled_cameras,
+    is_face_verification_camera_enabled,
+)
 from roi.camera_rois import get_camera_roi
 from fall_detection import FallDetector
 from fall_detection.fall_config import (
@@ -439,6 +443,8 @@ def _should_run_kpi(camera_id, kpi_name):
         return is_ppe_camera_enabled(camera_id)
     if kpi_name == "fall":
         return is_fall_camera_enabled(camera_id)
+    if kpi_name == "face":
+        return is_face_verification_camera_enabled(camera_id)
     return True
 
 
@@ -3315,6 +3321,10 @@ def camera_worker(camera_config, rtsp_url=None):
     if ppe_detector is not None and HELMET_DETECTION_ENABLED:
         scope = "ENABLED" if _should_run_kpi(camera_id, "helmet") else "DISABLED"
         _camera_log(camera_id, f"[HELMET] ENABLED | scope={scope}")
+    if _should_run_kpi(camera_id, "face"):
+        _camera_log(camera_id, "[FACE] ENABLED | scope=ALL_ENABLED_CAMERAS")
+    else:
+        _camera_log(camera_id, "[FACE] DISABLED | scope=NOT_ENABLED")
 
     if rtsp_url is None:
         rtsp_url = build_rtsp_url(camera_config)
@@ -3676,12 +3686,14 @@ def camera_worker(camera_config, rtsp_url=None):
                             )
                         ]
 
-                        detected_faces = _detect_faces_in_person_crops(
-                            frame,
-                            person_boxes,
-                            person_tracks=person_tracks,
-                            camera_id=camera_id,
-                        )
+                        detected_faces = []
+                        if _should_run_kpi(camera_id, "face"):
+                            detected_faces = _detect_faces_in_person_crops(
+                                frame,
+                                person_boxes,
+                                person_tracks=person_tracks,
+                                camera_id=camera_id,
+                            )
 
                         if detected_faces:
                             _camera_log(
