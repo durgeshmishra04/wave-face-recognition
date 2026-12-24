@@ -322,6 +322,21 @@ socketio = SocketIO(
 )
 
 
+@app.after_request
+def _record_api_hit(response):
+    """Persist API request hits without changing the response."""
+    path = request.path
+    if path != "/api" and not path.startswith("/api/"):
+        return response
+
+    try:
+        _store_api_hit(response)
+    except Exception as error:
+        print(f"[ERROR] Could not store API hit log: {error}")
+
+    return response
+
+
 # ============================================================
 # GLOBAL VARIABLES
 # ============================================================
@@ -346,6 +361,7 @@ latest_socket_frame_lock = threading.Lock()
 gpu_inference_lock = threading.RLock()
 face_inference_lock = gpu_inference_lock
 shutdown_started = False
+shutdown_reason = None
 
 known_embeddings = {}
 # Legacy average-embedding compatibility map used by existing APIs and older code.
@@ -413,6 +429,15 @@ def _camera_room(camera_id):
 
 
 def _camera_log(camera_id, message):
+
+    noisy_prefixes = (
+        "[FACE GATE]",
+        "[FACE REJECT]",
+        "[PERSON GATE]",
+        "[UNKNOWN COUNT]",
+    )
+    if message.startswith(noisy_prefixes):
+        return
 
     print(f"[{camera_id}] {message}")
 
@@ -992,6 +1017,86 @@ def _ensure_table(conn):
         )
         """
     )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS service_logs (
+            id SERIAL PRIMARY KEY,
+            created_at DOUBLE PRECISION NOT NULL,
+            log_type TEXT NOT NULL,
+            method TEXT NOT NULL,
+            path TEXT NOT NULL,
+            status_code INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            remote_addr TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_service_logs_created_at
+        ON service_logs (created_at DESC)
+        """
+    )
+
+
+def _store_service_log(log_type, reason, method="", path="", status_code=0,
+                       remote_addr=""):
+    """Persist one service event with an explicit reason."""
+    conn = _open_db()
+    try:
+        _ensure_table(conn)
+        conn.execute(
+            """
+            INSERT INTO service_logs (
+                created_at,
+                log_type,
+                method,
+                path,
+                status_code,
+                reason,
+                remote_addr
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                time.time(),
+                log_type,
+                method,
+                path,
+                status_code,
+                reason,
+                remote_addr,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _store_api_hit(response):
+    """Store the API endpoint, response status, and status reason."""
+    status_parts = response.status.split(" ", 1)
+    status_reason = status_parts[1] if len(status_parts) == 2 else response.status
+    _store_service_log(
+        "api_hit",
+        status_reason,
+        method=request.method,
+        path=request.path,
+        status_code=response.status_code,
+        remote_addr=request.remote_addr or "",
+    )
+
+
+def _record_shutdown_reason(reason):
+    """Store the first shutdown reason once."""
+    global shutdown_reason
+    if shutdown_reason is not None:
+        return
+    shutdown_reason = str(reason)
+    try:
+        _store_service_log("shutdown", shutdown_reason)
+    except Exception as error:
+        print(f"[ERROR] Could not store shutdown reason: {error}")
 
 
 def _bootstrap_auth_accounts(conn):
@@ -6372,7 +6477,7 @@ def leave_camera(payload):
 # MAIN
 # ============================================================
 
-def main():
+def _main():
 
     global camera_manager
     global shutdown_started
@@ -6448,6 +6553,13 @@ def main():
         if shutdown_started:
             return
         shutdown_started = True
+        signal_name = "UNKNOWN"
+        try:
+            signal_name = signal.Signals(signum).name
+        except ValueError:
+            pass
+        reason = f"shutdown signal {signal_name} ({signum})"
+        _record_shutdown_reason(reason)
         print(f"[INFO] Shutdown signal received: {signum}")
         shutdown_event.set()
         print("[INFO] Stopping camera workers...")
@@ -6507,7 +6619,7 @@ def main():
             allow_unsafe_werkzeug=True
         )
     except KeyboardInterrupt:
-        pass
+        _record_shutdown_reason("KeyboardInterrupt")
 
     if not shutdown_started:
         shutdown_started = True
@@ -6516,6 +6628,19 @@ def main():
         camera_manager.stop_all(timeout=5)
     socket_frame_thread.join(timeout=2)
     print("[INFO] Flask/Socket.IO shutdown complete")
+
+
+def main():
+    """Run the application and persist unexpected shutdown reasons."""
+    try:
+        _main()
+    except (Exception, KeyboardInterrupt, SystemExit) as error:
+        _record_shutdown_reason(
+            f"{type(error).__name__}: {error}"
+        )
+        raise
+    else:
+        _record_shutdown_reason("normal application exit")
 
 
 # ============================================================
