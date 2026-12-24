@@ -43,7 +43,8 @@ def test_incident_bearer_identity_comes_from_server_session(monkeypatch):
             return (42, "admin", "admin2", "password-hash")
         return None
 
-    def create_session(token_hash, account_id, role, expires_at):
+    def create_session(token_hash, account_id, role, expires_at,
+                       refresh_token_hash=None, refresh_expires_at=None):
         created_sessions[token_hash] = (account_id, role, expires_at)
 
     def get_session(token_hash):
@@ -112,7 +113,8 @@ def test_user_id_2_can_log_in_to_incident_workflow(monkeypatch):
             return None
         return account_id, "user", username, "password-hash"
 
-    def create_session(token_hash, account_id, role, expires_at):
+    def create_session(token_hash, account_id, role, expires_at,
+                       refresh_token_hash=None, refresh_expires_at=None):
         created_sessions[token_hash] = (account_id, role, expires_at)
 
     def get_session(token_hash):
@@ -155,3 +157,48 @@ def test_user_id_2_can_log_in_to_incident_workflow(monkeypatch):
         json={"username": "other", "password": "secret"},
     )
     assert denied.status_code == 403
+
+
+def test_incident_refresh_rotates_session(monkeypatch):
+    refresh_sessions = {}
+
+    def get_refresh_session(refresh_token_hash):
+        return refresh_sessions.get(refresh_token_hash)
+
+    def rotate_session(refresh_token_hash, token_hash, expires_at,
+                       new_refresh_token_hash, refresh_expires_at):
+        session = refresh_sessions.pop(refresh_token_hash, None)
+        if session is None:
+            return False
+        refresh_sessions[new_refresh_token_hash] = session
+        return True
+
+    monkeypatch.setattr(repository, "get_refresh_session", get_refresh_session)
+    monkeypatch.setattr(repository, "rotate_session", rotate_session)
+    app = Flask(__name__)
+    app.register_blueprint(create_blueprint(lambda *_: None))
+    client = app.test_client()
+
+    old_refresh_token = "old-refresh-token"
+    old_refresh_hash = hashlib.sha256(
+        old_refresh_token.encode("utf-8")
+    ).hexdigest()
+    refresh_sessions[old_refresh_hash] = (42, "cso", "admin", "admin2")
+
+    refreshed = client.post(
+        "/api/incidents/auth/refresh",
+        json={"refresh_token": old_refresh_token},
+    )
+    assert refreshed.status_code == 200
+    data = refreshed.get_json()["data"]
+    assert data["role"] == "cso"
+    assert data["username"] == "admin2"
+    assert data["token"]
+    assert data["refresh_token"]
+    assert data["refresh_token"] != old_refresh_token
+
+    rejected = client.post(
+        "/api/incidents/auth/refresh",
+        json={"refresh_token": old_refresh_token},
+    )
+    assert rejected.status_code == 401

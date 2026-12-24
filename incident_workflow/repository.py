@@ -89,8 +89,28 @@ def initialize_schema():
                 )),
                 created_at DOUBLE PRECISION NOT NULL,
                 expires_at DOUBLE PRECISION NOT NULL,
+                refresh_token_hash TEXT UNIQUE,
+                refresh_expires_at DOUBLE PRECISION,
                 revoked_at DOUBLE PRECISION
             )
+            """
+        )
+        connection.execute(
+            """
+            ALTER TABLE incident_sessions
+            ADD COLUMN IF NOT EXISTS refresh_token_hash TEXT
+            """
+        )
+        connection.execute(
+            """
+            ALTER TABLE incident_sessions
+            ADD COLUMN IF NOT EXISTS refresh_expires_at DOUBLE PRECISION
+            """
+        )
+        connection.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_incident_sessions_refresh_token_hash
+            ON incident_sessions (refresh_token_hash)
             """
         )
         connection.execute(
@@ -126,7 +146,8 @@ def _record_history(connection, incident_id, actor, action, remark, details, now
     )
 
 
-def create_session(token_hash, account_id, role, expires_at):
+def create_session(token_hash, account_id, role, expires_at,
+                   refresh_token_hash=None, refresh_expires_at=None):
     now = time.time()
     connection = get_db_connection()
     try:
@@ -140,10 +161,19 @@ def create_session(token_hash, account_id, role, expires_at):
         connection.execute(
             """
             INSERT INTO incident_sessions (
-                token_hash, account_id, workflow_role, created_at, expires_at
-            ) VALUES (?, ?, ?, ?, ?)
+                token_hash, account_id, workflow_role, created_at, expires_at,
+                refresh_token_hash, refresh_expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (token_hash, account_id, role, now, expires_at),
+            (
+                token_hash,
+                account_id,
+                role,
+                now,
+                expires_at,
+                refresh_token_hash,
+                refresh_expires_at,
+            ),
         )
         connection.commit()
     except Exception:
@@ -167,6 +197,57 @@ def get_session(token_hash):
             """,
             (token_hash, time.time()),
         ).fetchone()
+    finally:
+        connection.close()
+
+
+def get_refresh_session(refresh_token_hash):
+    connection = get_db_connection()
+    try:
+        return connection.execute(
+            """
+            SELECT s.account_id, s.workflow_role, a.role, a.username
+            FROM incident_sessions AS s
+            INNER JOIN auth_accounts AS a ON a.id = s.account_id
+            WHERE s.refresh_token_hash = ?
+              AND s.revoked_at IS NULL
+              AND s.refresh_expires_at > ?
+            """,
+            (refresh_token_hash, time.time()),
+        ).fetchone()
+    finally:
+        connection.close()
+
+
+def rotate_session(refresh_token_hash, token_hash, expires_at,
+                   new_refresh_token_hash, refresh_expires_at):
+    connection = get_db_connection()
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE incident_sessions
+            SET token_hash = ?,
+                expires_at = ?,
+                refresh_token_hash = ?,
+                refresh_expires_at = ?
+            WHERE refresh_token_hash = ?
+              AND revoked_at IS NULL
+              AND refresh_expires_at > ?
+            """,
+            (
+                token_hash,
+                expires_at,
+                new_refresh_token_hash,
+                refresh_expires_at,
+                refresh_token_hash,
+                time.time(),
+            ),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 

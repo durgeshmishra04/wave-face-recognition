@@ -264,7 +264,8 @@ codes, and response shapes are compatibility contracts.
 | GET | `/api/detections` | Return persisted detection events |
 | GET | `/api/snapshot` | Return the latest selected-camera JPEG as base64 |
 | POST | `/api/test-notification` | Send a test alert using the latest default-camera frame |
-| POST | `/api/incidents/auth/login` | Exchange existing account credentials for an incident Bearer token |
+| POST | `/api/incidents/auth/login` | Exchange existing account credentials for incident access and refresh tokens |
+| POST | `/api/incidents/auth/refresh` | Rotate an incident refresh token and issue a new access token |
 | POST | `/api/incidents/auth/logout` | Revoke the current incident Bearer token |
 | GET | `/api/incidents` | List persisted unknown-person detection events with workflow status and filters |
 | GET | `/api/incidents/<incident_id>` | Get unknown-person detection and workflow history |
@@ -275,9 +276,13 @@ codes, and response shapes are compatibility contracts.
 Incident endpoints use a separate authentication exchange, leaving the
 existing login request and response contracts unchanged. Obtain an incident
 token by posting `username` and `password` as JSON to
-`/api/incidents/auth/login`, then send it as `Authorization: Bearer <token>`.
-Tokens expire after 12 hours and can be revoked using the incident logout
-route. Workflow roles are mapped server-side from the existing accounts:
+`/api/incidents/auth/login`, then send the returned access token as
+`Authorization: Bearer <token>`. Access tokens expire after 12 hours.
+When the access token expires, send the returned `refresh_token` to
+`/api/incidents/auth/refresh`; the endpoint rotates it and returns a new
+access token and refresh token. Refresh tokens expire after 30 days.
+Incident logout revokes the current access session and its refresh token.
+Workflow roles are mapped server-side from the existing accounts:
 `supervisor` and user account ID `2` (Supervisor), `admin2` (CSO), and `admin`
 (Superadmin). Request body role or username fields are never used to authorize
 actions.

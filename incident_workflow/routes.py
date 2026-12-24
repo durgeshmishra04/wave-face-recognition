@@ -20,6 +20,7 @@ from incident_workflow.validators import (
 )
 
 SESSION_TTL_SECONDS = 12 * 60 * 60
+REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
 def create_blueprint(authenticate_credentials):
@@ -86,19 +87,90 @@ def create_blueprint(authenticate_credentials):
             return json_error("This account has no incident workflow access", 403)
 
         token = secrets.token_urlsafe(32)
-        expires_at = time.time() + SESSION_TTL_SECONDS
+        refresh_token = secrets.token_urlsafe(48)
+        now = time.time()
+        expires_at = now + SESSION_TTL_SECONDS
+        refresh_expires_at = now + REFRESH_TTL_SECONDS
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        repository.create_session(token_hash, int(account[0]), role, expires_at)
+        refresh_token_hash = hashlib.sha256(
+            refresh_token.encode("utf-8")
+        ).hexdigest()
+        repository.create_session(
+            token_hash,
+            int(account[0]),
+            role,
+            expires_at,
+            refresh_token_hash,
+            refresh_expires_at,
+        )
         return jsonify(
             service.success(
                 {
                     "token": token,
                     "token_type": "Bearer",
                     "expires_at": service.utc_iso(expires_at),
+                    "refresh_token": refresh_token,
+                    "refresh_expires_at": service.utc_iso(refresh_expires_at),
                     "role": role,
                     "username": account_username,
                 },
                 "Incident session created",
+            )
+        ), 200
+
+    @blueprint.post("/api/incidents/auth/refresh")
+    def incident_refresh():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return json_error("A JSON request body is required", 400)
+        try:
+            refresh_token = required_text(payload, "refresh_token", 1024)
+        except ValidationError as error:
+            return json_error(str(error), 400)
+
+        refresh_token_hash = hashlib.sha256(
+            refresh_token.encode("utf-8")
+        ).hexdigest()
+        session = repository.get_refresh_session(refresh_token_hash)
+        if session is None:
+            return json_error("Invalid or expired incident refresh session", 401)
+
+        account_id, workflow_role_value, account_role, username = session
+        role = workflow_role(account_role, username, int(account_id))
+        if role is None or role != workflow_role_value:
+            return json_error("Incident session role is no longer valid", 401)
+
+        token = secrets.token_urlsafe(32)
+        new_refresh_token = secrets.token_urlsafe(48)
+        now = time.time()
+        expires_at = now + SESSION_TTL_SECONDS
+        refresh_expires_at = now + REFRESH_TTL_SECONDS
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        new_refresh_token_hash = hashlib.sha256(
+            new_refresh_token.encode("utf-8")
+        ).hexdigest()
+        rotated = repository.rotate_session(
+            refresh_token_hash,
+            token_hash,
+            expires_at,
+            new_refresh_token_hash,
+            refresh_expires_at,
+        )
+        if not rotated:
+            return json_error("Invalid or expired incident refresh session", 401)
+
+        return jsonify(
+            service.success(
+                {
+                    "token": token,
+                    "token_type": "Bearer",
+                    "expires_at": service.utc_iso(expires_at),
+                    "refresh_token": new_refresh_token,
+                    "refresh_expires_at": service.utc_iso(refresh_expires_at),
+                    "role": role,
+                    "username": username,
+                },
+                "Incident session refreshed",
             )
         ), 200
 
